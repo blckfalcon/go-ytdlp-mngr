@@ -1,8 +1,10 @@
 package url
 
 import (
+	"fmt"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -63,7 +65,9 @@ func NewUrlItemEx(url string, executor CommandExecutor) *UrlItem {
 }
 
 func (u *UrlItem) Start() {
-	u.cmd = u.executor.CreateCommand("yt-dlp", "-f", "best[height<=1080]", "--fixup", "warn", "-4", u.Url)
+	command := fmt.Sprintf("yt-dlp -f best[height<=1080] --fixup warn -4 --no-part --restrict-filenames %s", u.Url)
+	args := strings.Fields(command)
+	u.cmd = u.executor.CreateCommand(args[0], args[1:]...)
 	u.Stdout, _ = u.cmd.StdoutPipe()
 	u.Stderr, _ = u.cmd.StderrPipe()
 

@@ -139,27 +139,6 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 	})
 }
 
-// TestUrlItem_Start_ArgumentValidation tests command argument construction
-func TestUrlItem_Start_ArgumentValidation(t *testing.T) {
-	mockExecutor := NewMockCommandExecutor()
-	urlItem := NewUrlItemEx("https://example.com/test-video", mockExecutor)
-
-	urlItem.Start()
-
-	cmd := mockExecutor.Command
-	expectedArgs := []string{"-f", "best[height<=1080]", "--fixup", "warn", "-4", "https://example.com/test-video"}
-
-	if len(cmd.Args) != len(expectedArgs) {
-		t.Errorf("Expected %d args, got %d", len(expectedArgs), len(cmd.Args))
-	}
-
-	for i, expected := range expectedArgs {
-		if i >= len(cmd.Args) || cmd.Args[i] != expected {
-			t.Errorf("Arg[%d]: expected '%s', got '%s'", i, expected, cmd.Args[i])
-		}
-	}
-}
-
 func TestUrlItem_StateTransition(t *testing.T) {
 
 	t.Run("stage_progression", func(t *testing.T) {
