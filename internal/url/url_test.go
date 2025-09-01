@@ -37,8 +37,8 @@ func TestUrlItem_Start_Basic(t *testing.T) {
 		mockExecutor := NewMockCommandExecutor()
 		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
 
-		if urlItem.Url != "https://example.com/video" {
-			t.Errorf("Expected URL 'https://example.com/video', got '%s'", urlItem.Url)
+		if urlItem.URL != "https://example.com/video" {
+			t.Errorf("Expected URL 'https://example.com/video', got '%s'", urlItem.URL)
 		}
 
 		if urlItem.executor != mockExecutor {

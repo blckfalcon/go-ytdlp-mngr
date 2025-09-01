@@ -8,6 +8,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/gofrs/uuid/v5"
 )
 
 type DownloadStage int
@@ -37,7 +39,8 @@ func (s DownloadStage) String() string {
 }
 
 type UrlItem struct {
-	Url       string
+	ID        uuid.UUID
+	URL       string
 	cmd       Command
 	Stdout    io.ReadCloser
 	StdoutBuf chan []byte
@@ -52,20 +55,22 @@ type UrlItem struct {
 
 func NewUrlItem(url string) *UrlItem {
 	return &UrlItem{
-		Url:      url,
+		ID:       uuid.Must(uuid.NewV7()),
+		URL:      url,
 		executor: &RealCommandExecutor{},
 	}
 }
 
 func NewUrlItemEx(url string, executor CommandExecutor) *UrlItem {
 	return &UrlItem{
-		Url:      url,
+		ID:       uuid.Must(uuid.NewV7()),
+		URL:      url,
 		executor: executor,
 	}
 }
 
 func (u *UrlItem) Start() {
-	command := fmt.Sprintf("yt-dlp -f best[height<=1080] --fixup warn -4 --no-part --restrict-filenames %s", u.Url)
+	command := fmt.Sprintf("yt-dlp -f best[height<=1080] --fixup warn -4 --no-part --restrict-filenames %s", u.URL)
 	args := strings.Fields(command)
 	u.cmd = u.executor.CreateCommand(args[0], args[1:]...)
 	u.Stdout, _ = u.cmd.StdoutPipe()
@@ -150,6 +155,27 @@ func (u *UrlItem) Stop() {
 		}
 		time.Sleep(backoff)
 	}
+}
+
+func (u UrlItem) DurationString() string {
+	return fmt.Sprintf("%v", u.Duration())
+}
+
+func (u UrlItem) Duration() time.Duration {
+	if u.StoppedAt.IsZero() {
+		return time.Since(u.StartedAt).Round(time.Second)
+	}
+	return u.StoppedAt.Sub(u.StartedAt).Round(time.Second)
+}
+
+type UrlItems []*UrlItem
+
+func (us UrlItems) String(i int) string {
+	return us[i].URL
+}
+
+func (us UrlItems) Len() int {
+	return len(us)
 }
 
 type ByComplete []*UrlItem

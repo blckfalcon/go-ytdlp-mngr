@@ -7,9 +7,7 @@ import (
 func main() {
 	var app = ui.NewApp()
 
-	if err := app.Run(); err != nil {
+	if _, err := app.Run(); err != nil {
 		panic(err)
 	}
-
-	app.CleanUp()
 }

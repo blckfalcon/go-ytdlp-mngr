@@ -8,40 +8,15 @@ import (
 	"time"
 
 	"github.com/blckfalcon/go-ytdlp-mngr/internal/url"
-	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
 type LogsView struct {
-	App    *App
 	name   string
 	root   *tview.Grid
 	title  *tview.TextView
 	log    *tview.TextView
 	active bool
-}
-
-func NewLogsView(app *App) *LogsView {
-	logsView := &LogsView{
-		App:    app,
-		name:   "LogsView",
-		root:   tview.NewGrid(),
-		title:  tview.NewTextView(),
-		log:    tview.NewTextView(),
-		active: false,
-	}
-
-	logsView.title.SetTextAlign(tview.AlignCenter).SetText("Stdout")
-	logsView.log.SetMaxLines(1000)
-
-	logsView.root.SetBorder(true)
-	logsView.root.SetBorders(true).SetRows(1, 5)
-	logsView.root.SetBorderPadding(-1, -1, -1, -1)
-
-	logsView.root.AddItem(logsView.title, 0, 0, 1, 1, 0, 0, false)
-	logsView.root.AddItem(logsView.log, 1, 0, 2, 1, 0, 0, true)
-
-	return logsView
 }
 
 func (l *LogsView) setLogText(item *url.UrlItem) {
@@ -105,29 +80,4 @@ func (l *LogsView) setLogText(item *url.UrlItem) {
 func (l *LogsView) SetLogMessage(msg string) {
 	l.log.Clear()
 	l.log.SetText(msg)
-}
-
-func (l *LogsView) IsActive() bool {
-	return l.active
-}
-
-func (l *LogsView) SetActive(status bool) {
-	l.active = status
-}
-
-func (l *LogsView) Name() string {
-	return l.name
-}
-
-func (l *LogsView) Root() tview.Primitive {
-	return l.root
-}
-
-func (l *LogsView) SetupEvents() {
-	l.root.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Rune() == 'q' {
-			l.App.SwitchToPage("MainView")
-		}
-		return event
-	})
 }
