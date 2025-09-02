@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"regexp"
 	"time"
 
@@ -55,6 +54,7 @@ type model struct {
 	table           table.Model
 	urls            []*url.UrlItem
 	choice          *url.UrlItem
+	choiceBuf       string
 	quitting        bool
 	quitAction      ConfirmAction
 	adding          bool
@@ -78,11 +78,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	)
 
 	if m.choice != nil {
-		m.vp = viewport.New(m.width, m.height)
-		m.vp.Style = loggingViewStyle
-
+		if m.vp.Width == 0 && m.vp.Height == 0 {
+			m.vp = viewport.New(m.width, m.height)
+			m.vp.Style = loggingViewStyle
+		}
 		m, cmd := m.UpdateSelectedChoice(msg)
-		return m, tea.Batch(cmd, tick(tickDrawDuration))
+		return m, tea.Batch(cmd, tick(200*time.Millisecond))
 	}
 	if m.quitting {
 		m, cmd := m.UpdateConfirmQuitView(msg)
@@ -156,6 +157,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.choice = u
+			m.choice.Logging = true
+			m.choiceBuf = ""
 			return m, nil
 		case "a":
 			m.adding = true
@@ -299,10 +302,26 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds []tea.Cmd
 	)
 
-	line := fmt.Sprintf("resized - URL: %s", m.choice.URL)
-	line = ansiRe.ReplaceAllString(line, "")
-	line = controlRe.ReplaceAllString(line, "")
-	m.vp.SetContent(line)
+	select {
+	case data, ok := <-m.choice.StdoutBuf:
+		if !ok {
+			m.choiceBuf += "yt-dlp is done\n"
+		} else {
+			cleaned := ansiRe.ReplaceAllString(string(data), "")
+			cleaned = controlRe.ReplaceAllString(cleaned, "")
+			m.choiceBuf += cleaned + "\n"
+		}
+	case data, ok := <-m.choice.StderrBuf:
+		if !ok {
+			m.choiceBuf += "yt-dlp is done\n"
+		} else {
+			cleaned := ansiRe.ReplaceAllString(string(data), "")
+			cleaned = controlRe.ReplaceAllString(cleaned, "")
+			m.choiceBuf += cleaned + "\n"
+		}
+	default:
+	}
+	m.vp.SetContent(m.choiceBuf)
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -317,8 +336,10 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch keypress := msg.String(); keypress {
 		case "q", "ctrl+c":
-			m.vp.SetContent("")
+			m.vp = viewport.New(0, 0)
+			m.choice.Logging = false
 			m.choice = nil
+			m.choiceBuf = ""
 			return m, nil
 		default:
 			m.vp, cmd = m.vp.Update(msg)

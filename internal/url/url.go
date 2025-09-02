@@ -1,6 +1,7 @@
 package url
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log"
@@ -110,11 +111,10 @@ func (u *UrlItem) Start() {
 
 	sendReadToBuffer := func(bufCh chan<- []byte, reader io.Reader) {
 		defer wg.Done()
-		buffer := make([]byte, 1000)
-		for u.Recording == StageDownloading {
-			_, _ = reader.Read(buffer)
+		scanner := bufio.NewScanner(reader)
+		for u.Recording == StageDownloading && scanner.Scan() {
 			if u.Logging {
-				bufCh <- buffer
+				bufCh <- []byte(scanner.Text() + "\n")
 			}
 		}
 	}
