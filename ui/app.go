@@ -52,6 +52,7 @@ var (
 
 type model struct {
 	table           table.Model
+	tableSort       bool
 	urls            []*url.UrlItem
 	choice          *url.UrlItem
 	choiceBuf       string
@@ -167,7 +168,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addAction = Save
 			return m, nil
 		case "f":
-			m.table = m.table.SortByDesc(columnKeyDurationSort)
+			m.tableSort = !m.tableSort
+			if m.tableSort {
+				m.table = m.table.SortByAsc(columnKeyStatus).ThenSortByDesc(columnKeyDurationSort)
+			} else {
+				m.table = m.table.SortByDesc(columnKeyDurationSort).ThenSortByAsc(columnKeyStatus)
+			}
 			return m, nil
 		case "d":
 			if m.table.TotalRows() == 0 {
@@ -184,7 +190,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tick(tickDebugDuration)
 		case "/":
 			m.filterTextInput.Focus()
-
 			if m.filterTextInput.Value() == "" {
 				break
 			} else {
@@ -305,7 +310,7 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 	select {
 	case data, ok := <-m.choice.StdoutBuf:
 		if !ok {
-			m.choiceBuf += "yt-dlp is done\n"
+			m.choiceBuf = "yt-dlp is done"
 		} else {
 			cleaned := ansiRe.ReplaceAllString(string(data), "")
 			cleaned = controlRe.ReplaceAllString(cleaned, "")
@@ -313,7 +318,7 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case data, ok := <-m.choice.StderrBuf:
 		if !ok {
-			m.choiceBuf += "yt-dlp is done\n"
+			m.choiceBuf = "yt-dlp is done"
 		} else {
 			cleaned := ansiRe.ReplaceAllString(string(data), "")
 			cleaned = controlRe.ReplaceAllString(cleaned, "")
@@ -445,7 +450,7 @@ func NewApp() *tea.Program {
 		Filtered(true).
 		WithBaseStyle(tableActiveStyle).
 		WithFilterFunc(nil).
-		SortByAsc("keyURL").
+		SortByDesc(columnKeyDurationSort).
 		WithMissingDataIndicatorStyled(table.StyledCell{
 			Style: tableMissingStyle,
 			Data:  "N/A",
