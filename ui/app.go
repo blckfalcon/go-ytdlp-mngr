@@ -188,6 +188,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "t":
 			return m, tick(tickDebugDuration)
+		case "C":
+			newUrls := make([]*url.UrlItem, 0, len(m.urls))
+			for _, item := range m.urls {
+				if item.Recording != url.StageCompleted {
+					newUrls = append(newUrls, item)
+				}
+			}
+			m.urls = newUrls
+			return m, nil
 		case "/":
 			m.filterTextInput.Focus()
 			if m.filterTextInput.Value() == "" {
