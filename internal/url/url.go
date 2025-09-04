@@ -123,8 +123,6 @@ func (u *UrlItem) Start() {
 }
 
 func (u *UrlItem) Stop() {
-	var err error
-
 	if u.cmd.GetProcess() == nil {
 		return
 	}
@@ -134,26 +132,31 @@ func (u *UrlItem) Stop() {
 		return
 	}
 
-	err = u.cmd.GetProcess().Signal(syscall.SIGINT)
+	err := u.cmd.GetProcess().Signal(syscall.SIGINT)
 	if err != nil {
 		log.Println(err)
+		return
 	}
 
-	backoff := 1 * time.Second
-	maxBackoff := 30 * time.Minute
-	for u.Recording == StageProcessing {
+	done := make(chan struct{})
+	go func() {
+		u.cmd.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		u.StoppedAt = time.Now()
 		if u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited() {
 			u.Recording = StageCompleted
-			return
-		}
-
-		if backoff < maxBackoff {
-			backoff *= 2
 		} else {
-			u.Recording = StageCompleted
-			return
+			u.Recording = StageError
 		}
-		time.Sleep(backoff)
+	case <-time.After(30 * time.Second):
+		u.cmd.GetProcess().Signal(syscall.SIGKILL)
+		<-done
+		u.StoppedAt = time.Now()
+		u.Recording = StageError
 	}
 }
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/blckfalcon/go-ytdlp-mngr/internal/url"
@@ -231,6 +232,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) UpdateConfirmQuitView(msg tea.Msg) (tea.Model, tea.Cmd) {
+	quitApp := func() (tea.Model, tea.Cmd) {
+		var wg sync.WaitGroup
+		for _, u := range m.urls {
+			wg.Go(func() {
+				u.Stop()
+			})
+		}
+		wg.Wait()
+		return m, tea.Quit
+	}
+	cancelQuit := func() (tea.Model, tea.Cmd) {
+		m.quitting = false
+		return m, nil
+	}
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.Type {
@@ -241,17 +256,16 @@ func (m model) UpdateConfirmQuitView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyEnter:
 			switch m.quitAction {
 			case Yes:
-				return m, tea.Quit
+				return quitApp()
 			case No:
-				m.quitting = false
-				return m, nil
+				return cancelQuit()
 			}
 		default:
 			switch msg.String() {
 			case "Y", "y":
-				return m, tea.Quit
+				return quitApp()
 			case "N", "n":
-				m.quitting = false
+				return cancelQuit()
 			}
 		}
 	}
