@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"regexp"
 	"sync"
 	"time"
@@ -208,20 +209,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tickMsg:
-		rows := []table.Row{}
-		for _, u := range m.urls {
-			rows = append(
-				rows,
-				table.NewRow(table.RowData{
-					columnKeyId:           u.ID,
-					columnKeyURL:          u.URL,
-					columnKeyStatus:       u.Recording.String(),
-					columnKeyDuration:     u.DurationString(),
-					columnKeyDurationSort: u.Duration(),
-				}),
-			)
-		}
-		m.table = m.table.WithRows(rows)
+		m.UpdateTable()
 		return m, tick(tickDebugDuration)
 		//return m, nil
 	}
@@ -459,14 +447,32 @@ func (m model) FindUrlItemByID(id uuid.UUID) (item *url.UrlItem, index int) {
 	return nil, -1
 }
 
-func NewApp() *tea.Program {
+func (m *model) UpdateTable() {
 	columns := []table.Column{
-		table.NewColumn(columnKeyURL, "URL", 50).WithFiltered(true),
+		table.NewColumn(columnKeyURL, fmt.Sprintf("%s (%d)", "URL", len(m.urls)), 50).WithFiltered(true),
 		table.NewColumn(columnKeyStatus, "Status", 16),
 		table.NewColumn(columnKeyDuration, "Duration", 16),
 	}
 
-	t := table.New(columns).
+	rows := []table.Row{}
+	for _, u := range m.urls {
+		rows = append(
+			rows,
+			table.NewRow(table.RowData{
+				columnKeyId:           u.ID,
+				columnKeyURL:          u.URL,
+				columnKeyStatus:       u.Recording.String(),
+				columnKeyDuration:     u.DurationString(),
+				columnKeyDurationSort: u.Duration(),
+			}),
+		)
+	}
+
+	m.table = m.table.WithColumns(columns).WithRows(rows)
+}
+
+func NewApp() *tea.Program {
+	t := table.New([]table.Column{}).
 		Border(customBorder).
 		HeaderStyle(tableHeaderStyle).
 		Focused(true).
@@ -491,6 +497,7 @@ func NewApp() *tea.Program {
 		addAction:       Save,
 		addFocus:        "input",
 	}
+	m.UpdateTable()
 
 	app := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
