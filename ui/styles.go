@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/blckfalcon/go-ytdlp-mngr/internal/url"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/evertras/bubble-table/table"
 )
@@ -57,4 +58,12 @@ var (
 	buttonActiveStyle = buttonStyle.
 				Background(lipgloss.Color("#0000d7")).
 				Underline(true)
+
+	stageStyles = map[url.DownloadStage]lipgloss.Style{
+		url.StageNotStarted:  lipgloss.NewStyle().Foreground(lipgloss.Color("#00f")),
+		url.StageDownloading: lipgloss.NewStyle().Foreground(lipgloss.Color("#0f0")),
+		url.StageCompleted:   lipgloss.NewStyle().Foreground(lipgloss.Color("#088")),
+		url.StageProcessing:  lipgloss.NewStyle().Foreground(lipgloss.Color("#f0f")),
+		url.StageError:       lipgloss.NewStyle().Foreground(lipgloss.Color("#f00")),
+	}
 )

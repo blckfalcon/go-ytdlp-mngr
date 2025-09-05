@@ -461,7 +461,7 @@ func (m *model) UpdateTable() {
 			table.NewRow(table.RowData{
 				columnKeyId:           u.ID,
 				columnKeyURL:          u.URL,
-				columnKeyStatus:       u.Recording.String(),
+				columnKeyStatus:       table.NewStyledCell(u.Recording.String(), stageStyles[u.Recording]),
 				columnKeyDuration:     u.DurationString(),
 				columnKeyDurationSort: u.Duration(),
 			}),
