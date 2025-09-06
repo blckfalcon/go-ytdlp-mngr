@@ -86,7 +86,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.vp.Style = loggingViewStyle
 		}
 		m, cmd := m.UpdateSelectedChoice(msg)
-		return m, tea.Batch(cmd, tick(200*time.Millisecond))
+		return m, tea.Batch(cmd, tick(tickDrawDuration))
 	}
 	if m.quitting {
 		m, cmd := m.UpdateConfirmQuitView(msg)
@@ -127,22 +127,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				m.filterTextInput, cmd = m.filterTextInput.Update(msg)
 			}
-			matches := fuzzy.FindFrom(m.filterTextInput.Value(), url.UrlItems(m.urls))
-			rows := []table.Row{}
-			for _, match := range matches {
-				u := m.urls[match.Index]
-				rows = append(
-					rows,
-					table.NewRow(table.RowData{
-						columnKeyId:           u.ID,
-						columnKeyURL:          u.URL,
-						columnKeyStatus:       u.Recording.String(),
-						columnKeyDuration:     u.DurationString(),
-						columnKeyDurationSort: u.Duration(),
-					}),
-				)
-			}
-			m.table = m.table.WithRows(rows).WithFilterInput(m.filterTextInput)
+			m.table = m.table.WithFilterInput(m.filterTextInput).WithFilterFunc(m.shouldInclude)
 			return m, cmd
 		}
 
@@ -190,6 +175,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "t":
 			return m, tick(tickDebugDuration)
+		case "G":
+			m.table = m.table.WithHighlightedRow(len(m.table.GetVisibleRows()))
+			return m, nil
 		case "C":
 			newUrls := make([]*url.UrlItem, 0, len(m.urls))
 			for _, item := range m.urls {
@@ -210,8 +198,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.UpdateTable()
-		return m, tick(tickDebugDuration)
-		//return m, nil
+		return m, tick(tickDrawDuration)
 	}
 
 	m.table, cmd = m.table.Update(msg)
@@ -448,8 +435,15 @@ func (m model) FindUrlItemByID(id uuid.UUID) (item *url.UrlItem, index int) {
 }
 
 func (m *model) UpdateTable() {
+	var columnUrlTitle string
+	if m.table.GetIsFilterActive() {
+		columnUrlTitle = fmt.Sprintf("%s (%d)/(%d)", "URL", len(m.table.GetVisibleRows()), len(m.urls))
+	} else {
+		columnUrlTitle = fmt.Sprintf("%s (%d)", "URL", len(m.urls))
+	}
+
 	columns := []table.Column{
-		table.NewColumn(columnKeyURL, fmt.Sprintf("%s (%d)", "URL", len(m.urls)), 50).WithFiltered(true),
+		table.NewColumn(columnKeyURL, columnUrlTitle, 50).WithFiltered(true),
 		table.NewColumn(columnKeyStatus, "Status", 16),
 		table.NewColumn(columnKeyDuration, "Duration", 16),
 	}
@@ -471,6 +465,13 @@ func (m *model) UpdateTable() {
 	m.table = m.table.WithColumns(columns).WithRows(rows)
 }
 
+func (m model) shouldInclude(row table.Row, filterInput string) bool {
+	u := row.Data[columnKeyURL].(string)
+
+	matches := fuzzy.FindNoSort(filterInput, []string{u})
+	return len(matches) != 0
+}
+
 func NewApp() *tea.Program {
 	t := table.New([]table.Column{}).
 		Border(customBorder).
@@ -478,7 +479,6 @@ func NewApp() *tea.Program {
 		Focused(true).
 		Filtered(true).
 		WithBaseStyle(tableActiveStyle).
-		WithFilterFunc(nil).
 		SortByDesc(columnKeyDurationSort).
 		WithMissingDataIndicatorStyled(table.StyledCell{
 			Style: tableMissingStyle,
