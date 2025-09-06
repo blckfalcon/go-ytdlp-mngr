@@ -1,6 +1,7 @@
 package url
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log"
@@ -8,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/gofrs/uuid/v5"
 )
 
 type DownloadStage int
@@ -37,7 +40,8 @@ func (s DownloadStage) String() string {
 }
 
 type UrlItem struct {
-	Url       string
+	ID        uuid.UUID
+	URL       string
 	cmd       Command
 	Stdout    io.ReadCloser
 	StdoutBuf chan []byte
@@ -52,20 +56,22 @@ type UrlItem struct {
 
 func NewUrlItem(url string) *UrlItem {
 	return &UrlItem{
-		Url:      url,
+		ID:       uuid.Must(uuid.NewV7()),
+		URL:      url,
 		executor: &RealCommandExecutor{},
 	}
 }
 
 func NewUrlItemEx(url string, executor CommandExecutor) *UrlItem {
 	return &UrlItem{
-		Url:      url,
+		ID:       uuid.Must(uuid.NewV7()),
+		URL:      url,
 		executor: executor,
 	}
 }
 
 func (u *UrlItem) Start() {
-	command := fmt.Sprintf("yt-dlp -f best[height<=1080] --fixup warn -4 --no-part --restrict-filenames %s", u.Url)
+	command := fmt.Sprintf("yt-dlp -f best[height<=1080] --fixup warn -4 --no-part --restrict-filenames %s", u.URL)
 	args := strings.Fields(command)
 	u.cmd = u.executor.CreateCommand(args[0], args[1:]...)
 	u.Stdout, _ = u.cmd.StdoutPipe()
@@ -105,11 +111,10 @@ func (u *UrlItem) Start() {
 
 	sendReadToBuffer := func(bufCh chan<- []byte, reader io.Reader) {
 		defer wg.Done()
-		buffer := make([]byte, 1000)
-		for u.Recording == StageDownloading {
-			_, _ = reader.Read(buffer)
+		scanner := bufio.NewScanner(reader)
+		for u.Recording == StageDownloading && scanner.Scan() {
 			if u.Logging {
-				bufCh <- buffer
+				bufCh <- []byte(scanner.Text() + "\n")
 			}
 		}
 	}
@@ -118,8 +123,6 @@ func (u *UrlItem) Start() {
 }
 
 func (u *UrlItem) Stop() {
-	var err error
-
 	if u.cmd.GetProcess() == nil {
 		return
 	}
@@ -129,27 +132,53 @@ func (u *UrlItem) Stop() {
 		return
 	}
 
-	err = u.cmd.GetProcess().Signal(syscall.SIGINT)
+	err := u.cmd.GetProcess().Signal(syscall.SIGINT)
 	if err != nil {
 		log.Println(err)
+		return
 	}
 
-	backoff := 1 * time.Second
-	maxBackoff := 30 * time.Minute
-	for u.Recording == StageProcessing {
+	done := make(chan struct{})
+	go func() {
+		u.cmd.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		u.StoppedAt = time.Now()
 		if u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited() {
 			u.Recording = StageCompleted
-			return
-		}
-
-		if backoff < maxBackoff {
-			backoff *= 2
 		} else {
-			u.Recording = StageCompleted
-			return
+			u.Recording = StageError
 		}
-		time.Sleep(backoff)
+	case <-time.After(30 * time.Second):
+		u.cmd.GetProcess().Signal(syscall.SIGKILL)
+		<-done
+		u.StoppedAt = time.Now()
+		u.Recording = StageError
 	}
+}
+
+func (u UrlItem) DurationString() string {
+	return fmt.Sprintf("%v", u.Duration())
+}
+
+func (u UrlItem) Duration() time.Duration {
+	if u.StoppedAt.IsZero() {
+		return time.Since(u.StartedAt).Round(time.Second)
+	}
+	return u.StoppedAt.Sub(u.StartedAt).Round(time.Second)
+}
+
+type UrlItems []*UrlItem
+
+func (us UrlItems) String(i int) string {
+	return us[i].URL
+}
+
+func (us UrlItems) Len() int {
+	return len(us)
 }
 
 type ByComplete []*UrlItem

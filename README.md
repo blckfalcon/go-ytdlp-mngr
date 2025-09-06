@@ -1,3 +1,3 @@
 # go-ytdlp-mngr
-Simple yt-dlp video downloader manager using tview as its tui
+Simple yt-dlp video downloader manager using bubbletea as its tui
 

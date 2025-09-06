@@ -2,216 +2,504 @@ package ui
 
 import (
 	"fmt"
-	"sort"
+	"regexp"
+	"sync"
 	"time"
 
 	"github.com/blckfalcon/go-ytdlp-mngr/internal/url"
-	"github.com/gdamore/tcell/v2"
-	"github.com/rivo/tview"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/evertras/bubble-table/table"
+	"github.com/gofrs/uuid/v5"
+	"github.com/sahilm/fuzzy"
 )
 
-type ViewController interface {
-	IsActive() bool
-	SetActive(bool)
-	Name() string
-	Root() tview.Primitive
-	SetupEvents()
-}
+const (
+	columnKeyId           = "id"
+	columnKeyURL          = "url"
+	columnKeyStatus       = "status"
+	columnKeyDuration     = "duration"
+	columnKeyDurationSort = "durationSort"
+)
 
-type App struct {
-	*tview.Application
-	pages       *tview.Pages
-	views       map[string]ViewController
-	currentView string
-	urls        []*url.UrlItem
-}
+type ConfirmAction string
 
-func NewApp() *App {
-	app := &App{
-		Application: tview.NewApplication(),
-		pages:       tview.NewPages(),
-		views:       make(map[string]ViewController),
-		currentView: "MainView",
-		urls:        []*url.UrlItem{},
-	}
+const (
+	No     ConfirmAction = "No"
+	Yes    ConfirmAction = "Yes"
+	Save   ConfirmAction = "Save"
+	Cancel ConfirmAction = "Cancel"
+)
 
-	setupViews := []struct {
-		viewController ViewController
-		resize         bool
-		visible        bool
-		setupEvents    bool
-	}{
-		{viewController: NewMainView(app), resize: true, visible: true, setupEvents: true},
-		{viewController: NewLogsView(app), resize: true, visible: false, setupEvents: true},
-		{viewController: NewUrlFormView(app), resize: true, visible: false, setupEvents: false},
-		{viewController: NewConfirmQuitView(app), resize: false, visible: false, setupEvents: true},
-		{viewController: NewSearchView(app), resize: true, visible: false, setupEvents: true},
-	}
+const (
+	tickDrawDuration  = 200 * time.Millisecond
+	tickDebugDuration = 1 * time.Second
+)
 
-	for _, sv := range setupViews {
-		app.AddView(sv.viewController, sv.resize, sv.visible)
-		if sv.setupEvents {
-			sv.viewController.SetupEvents()
-		}
-	}
+type tickMsg struct{}
 
-	go func() {
-		for {
-			app.Draw()
-			time.Sleep(200 * time.Millisecond)
-		}
-	}()
-
-	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyCtrlC {
-			app.SwitchToPage("ConfirmQuitView")
-			return nil
-		}
-		return event
+func tick(d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg {
+		return tickMsg{}
 	})
-
-	app.SetRoot(app.pages, true)
-	app.EnableMouse(true)
-
-	return app
 }
 
-func (a *App) AddView(view ViewController, resize bool, visible bool) {
-	a.pages.AddPage(view.Name(), view.Root(), resize, visible)
-	a.views[view.Name()] = view
+var (
+	ansiRe    = regexp.MustCompile(`\x1b[^m]*m`)
+	controlRe = regexp.MustCompile(`[\x00-\x1f\x7f]`)
+)
+
+type model struct {
+	table           table.Model
+	tableSort       bool
+	urls            []*url.UrlItem
+	choice          *url.UrlItem
+	choiceBuf       string
+	quitting        bool
+	quitAction      ConfirmAction
+	adding          bool
+	addInput        textinput.Model
+	addAction       ConfirmAction
+	addFocus        string
+	width           int
+	height          int
+	vp              viewport.Model
+	filterTextInput textinput.Model
 }
 
-func (a *App) SwitchToPage(page string) {
-	a.views[a.currentView].SetActive(false)
-	a.currentView = page
-	a.views[a.currentView].SetActive(true)
-	a.pages.SwitchToPage(page)
+func (m model) Init() tea.Cmd {
+	return tea.Batch(tick(time.Second))
 }
 
-func (a *App) DisplayPage(page string) {
-	a.views[a.currentView].SetActive(false)
-	a.currentView = page
-	a.views[a.currentView].SetActive(true)
-	a.pages.ShowPage(page)
-}
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var (
+		cmd  tea.Cmd
+		cmds []tea.Cmd
+	)
 
-func (a *App) AddItem() {
-	item := url.NewUrlItem("")
-	urlFormView := a.views["UrlFormView"].(*UrlFormView)
-
-	okAction := func() {
-		item.Start()
-		a.urls = append(a.urls, item)
-		a.RedrawList()
-		a.SwitchToPage("MainView")
+	if m.choice != nil {
+		if m.vp.Width == 0 && m.vp.Height == 0 {
+			m.vp = viewport.New(m.width, m.height)
+			m.vp.Style = loggingViewStyle
+		}
+		m, cmd := m.UpdateSelectedChoice(msg)
+		return m, tea.Batch(cmd, tick(tickDrawDuration))
 	}
-	cancelAction := func() {
-		a.SwitchToPage("MainView")
+	if m.quitting {
+		m, cmd := m.UpdateConfirmQuitView(msg)
+		return m, tea.Batch(cmd, tick(tickDrawDuration))
 	}
-	urlFormView.contructForm(item, okAction, cancelAction)
+	if m.adding {
+		m, cmd := m.UpdateAddView(msg)
+		return m, tea.Batch(cmd, tick(tickDrawDuration))
+	}
 
-	a.SwitchToPage("UrlFormView")
-}
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.table = m.table.
+			WithMinimumHeight(m.height).
+			WithPageSize(m.height - 6)
+		return m, nil
 
-func (a *App) ItemStatusUpdater(item *url.UrlItem, itemIdx int) {
-	mainView := a.views["MainView"].(*MainView)
+	case tea.MouseMsg:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.table, cmd = m.table.Update(tea.KeyMsg{Type: tea.KeyUp})
+			return m, cmd
+		case tea.MouseButtonWheelDown:
+			m.table, cmd = m.table.Update(tea.KeyMsg{Type: tea.KeyDown})
+			return m, cmd
+		}
 
-	go func() {
-		defer mainView.wg.Done()
+	case tea.KeyMsg:
+		if m.filterTextInput.Focused() {
+			switch msg.String() {
+			case "enter":
+				m.filterTextInput.Blur()
+			case "esc":
+				m.filterTextInput.Reset()
+				m.filterTextInput.Blur()
+			default:
+				m.filterTextInput, cmd = m.filterTextInput.Update(msg)
+			}
+			m.table = m.table.WithFilterInput(m.filterTextInput).WithFilterFunc(m.shouldInclude)
+			return m, cmd
+		}
 
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-mainView.stopCh:
-				return
-			case <-ticker.C:
-				var recordStatus string
-				switch item.Recording {
-				case url.StageNotStarted:
-					recordStatus = "blue"
-				case url.StageDownloading:
-					recordStatus = "green"
-				case url.StageCompleted:
-					recordStatus = "darkcyan"
-				case url.StageProcessing:
-					recordStatus = "magenta"
-				case url.StageError:
-					recordStatus = "red"
+		switch keypress := msg.String(); keypress {
+		case "q", "ctrl+c":
+			m.quitAction = No
+			m.quitting = true
+			return m, nil
+		case "enter":
+			if m.table.TotalRows() == 0 {
+				return m, nil
+			}
+			u, curr := m.FindUrlItemByID(m.table.HighlightedRow().Data[columnKeyId].(uuid.UUID))
+			if curr == -1 {
+				return m, nil
+			}
+			m.choice = u
+			m.choice.Logging = true
+			m.choiceBuf = ""
+			return m, nil
+		case "a":
+			m.adding = true
+			m.addInput.Focus()
+			m.addFocus = "input"
+			m.addAction = Save
+			return m, nil
+		case "f":
+			m.tableSort = !m.tableSort
+			if m.tableSort {
+				m.table = m.table.SortByAsc(columnKeyStatus).ThenSortByDesc(columnKeyDurationSort)
+			} else {
+				m.table = m.table.SortByDesc(columnKeyDurationSort).ThenSortByAsc(columnKeyStatus)
+			}
+			return m, nil
+		case "d":
+			if m.table.TotalRows() == 0 {
+				return m, nil
+			}
+			u, curr := m.FindUrlItemByID(m.table.HighlightedRow().Data[columnKeyId].(uuid.UUID))
+			if curr == -1 {
+				return m, nil
+			}
+			u.Stop()
+			m.urls = append(m.urls[:curr], m.urls[curr+1:]...)
+			return m, nil
+		case "t":
+			return m, tick(tickDebugDuration)
+		case "G":
+			m.table = m.table.WithHighlightedRow(len(m.table.GetVisibleRows()))
+			return m, nil
+		case "C":
+			newUrls := make([]*url.UrlItem, 0, len(m.urls))
+			for _, item := range m.urls {
+				if item.Recording != url.StageCompleted {
+					newUrls = append(newUrls, item)
 				}
-
-				var recordingTime string
-				if item.StoppedAt.IsZero() {
-					recordingTime = fmt.Sprintf("%v", time.Since(item.StartedAt).Round(time.Second))
-				} else {
-					recordingTime = fmt.Sprintf("%v", item.StoppedAt.Sub(item.StartedAt).Round(time.Second))
-				}
-
-				mainView.urlsList.SetItemText(
-					itemIdx,
-					fmt.Sprintf("%-50s [blue]([%s]%s[blue]) ([grey]%s[blue])", item.Url, recordStatus, item.Recording, recordingTime),
-					"",
-				)
+			}
+			m.urls = newUrls
+			return m, nil
+		case "/":
+			m.filterTextInput.Focus()
+			if m.filterTextInput.Value() == "" {
+				break
+			} else {
+				m.filterTextInput.Reset()
 			}
 		}
-	}()
-}
 
-func (a *App) RedrawList() {
-	mainView := a.views["MainView"].(*MainView)
-
-	close(mainView.stopCh)
-	mainView.wg.Wait()
-
-	mainView.stopCh = make(chan struct{})
-	mainView.wg.Add(len(a.urls))
-
-	curr := mainView.urlsList.GetCurrentItem()
-
-	mainView.urlsList.Clear()
-	for idx, item := range a.urls {
-		mainView.urlsList.AddItem(item.Url, "", 0, nil)
-		a.ItemStatusUpdater(item, idx)
+	case tickMsg:
+		m.UpdateTable()
+		return m, tick(tickDrawDuration)
 	}
 
-	mainView.urlsList.SetCurrentItem(curr)
+	m.table, cmd = m.table.Update(msg)
+	cmds = append(cmds, cmd)
+	return m, tea.Batch(cmds...)
 }
 
-func (a *App) RemoveItem() {
-	if len(a.urls) == 0 {
-		return
+func (m model) UpdateConfirmQuitView(msg tea.Msg) (tea.Model, tea.Cmd) {
+	quitApp := func() (tea.Model, tea.Cmd) {
+		var wg sync.WaitGroup
+		for _, u := range m.urls {
+			wg.Go(func() {
+				u.Stop()
+			})
+		}
+		wg.Wait()
+		return m, tea.Quit
 	}
-
-	mainView := a.views["MainView"].(*MainView)
-
-	curr := mainView.urlsList.GetCurrentItem()
-	go a.urls[curr].Stop()
-	a.urls = append(a.urls[:curr], a.urls[curr+1:]...)
-
-	a.RedrawList()
-}
-
-func (a *App) RemoveCompleted() {
-	newUrls := make([]*url.UrlItem, 0, len(a.urls))
-	for _, item := range a.urls {
-		if item.Recording != url.StageCompleted {
-			newUrls = append(newUrls, item)
-		} else {
-			go item.Stop()
+	cancelQuit := func() (tea.Model, tea.Cmd) {
+		m.quitting = false
+		return m, nil
+	}
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.Type {
+		case tea.KeyRight:
+			m.quitAction = No
+		case tea.KeyLeft:
+			m.quitAction = Yes
+		case tea.KeyEnter:
+			switch m.quitAction {
+			case Yes:
+				return quitApp()
+			case No:
+				return cancelQuit()
+			}
+		default:
+			switch msg.String() {
+			case "Y", "y":
+				return quitApp()
+			case "N", "n":
+				return cancelQuit()
+			}
 		}
 	}
-	a.urls = newUrls
-	a.RedrawList()
+	return m, nil
 }
 
-func (a *App) SortByComplete() {
-	sort.Sort(url.ByComplete(a.urls))
-	a.RedrawList()
-}
+func (m model) UpdateAddView(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var (
+		cmd tea.Cmd
+	)
 
-func (a *App) CleanUp() {
-	for _, item := range a.urls {
-		item.Stop()
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "tab":
+			if m.addFocus == "input" {
+				m.addFocus = "buttons"
+				m.addInput.Blur()
+			} else {
+				m.addFocus = "input"
+				m.addInput.Focus()
+			}
+			return m, nil
+		case "enter":
+			if m.addAction == Save && m.addInput.Value() != "" {
+				u := url.NewUrlItem(m.addInput.Value())
+				u.Start()
+				m.urls = append(m.urls, u)
+				m.adding = false
+				m.addInput.Reset()
+				return m, nil
+			} else if m.addAction == Cancel {
+				m.adding = false
+				m.addInput.Reset()
+				return m, nil
+			}
+		case "esc":
+			m.adding = false
+			m.addInput.Reset()
+			return m, nil
+		case "left":
+			if m.addFocus == "buttons" {
+				m.addAction = Save
+			}
+		case "right":
+			if m.addFocus == "buttons" {
+				m.addAction = Cancel
+			}
+		default:
+			if m.addFocus == "input" {
+				m.addInput, cmd = m.addInput.Update(msg)
+				return m, cmd
+			}
+		}
 	}
+	return m, nil
+}
+
+func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var (
+		cmd  tea.Cmd
+		cmds []tea.Cmd
+	)
+
+	select {
+	case data, ok := <-m.choice.StdoutBuf:
+		if !ok {
+			m.choiceBuf = "yt-dlp is done"
+		} else {
+			cleaned := ansiRe.ReplaceAllString(string(data), "")
+			cleaned = controlRe.ReplaceAllString(cleaned, "")
+			m.choiceBuf += cleaned + "\n"
+		}
+	case data, ok := <-m.choice.StderrBuf:
+		if !ok {
+			m.choiceBuf = "yt-dlp is done"
+		} else {
+			cleaned := ansiRe.ReplaceAllString(string(data), "")
+			cleaned = controlRe.ReplaceAllString(cleaned, "")
+			m.choiceBuf += cleaned + "\n"
+		}
+	default:
+	}
+	m.vp.SetContent(m.choiceBuf)
+
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.table = m.table.
+			WithMinimumHeight(m.height).
+			WithPageSize(m.height - 6)
+
+		m.vp = viewport.New(m.width, m.height)
+		m.vp.Style = loggingViewStyle
+	case tea.KeyMsg:
+		switch keypress := msg.String(); keypress {
+		case "q", "ctrl+c":
+			m.vp = viewport.New(0, 0)
+			m.choice.Logging = false
+			m.choice = nil
+			m.choiceBuf = ""
+			return m, nil
+		default:
+			m.vp, cmd = m.vp.Update(msg)
+			return m, cmd
+		}
+	}
+
+	m.vp, cmd = m.vp.Update(msg)
+	cmds = append(cmds, cmd)
+
+	return m, tea.Batch(cmds...)
+}
+
+func (m model) View() string {
+	if m.choice != nil {
+		return lipgloss.Place(m.width, 0,
+			lipgloss.Center, lipgloss.Center,
+			m.vp.View())
+	}
+
+	if m.adding {
+		var saveButton, cancelButton string
+
+		switch m.addAction {
+		case Cancel:
+			saveButton = buttonStyle.Render("Save")
+			cancelButton = buttonActiveStyle.Render("Cancel")
+		case Save:
+			saveButton = buttonActiveStyle.Render("Save")
+			cancelButton = buttonStyle.Render("Cancel")
+		}
+
+		question := "URL:"
+		inputView := m.addInput.View()
+		buttons := lipgloss.JoinHorizontal(lipgloss.Top, saveButton, cancelButton)
+		ui := lipgloss.JoinVertical(lipgloss.Center, question, inputView, buttons)
+
+		dialogRender := dialogBoxStyle.Render(ui)
+		m.table = m.table.
+			WithMinimumHeight(m.height - (lipgloss.Height(dialogRender))).
+			WithBaseStyle(tableBaseStyle)
+		return lipgloss.Place(m.width, m.height,
+			lipgloss.Center, lipgloss.Center,
+			lipgloss.JoinVertical(lipgloss.Center, m.table.View(), dialogRender),
+		)
+	}
+
+	if m.quitting {
+		var okButton, cancelButton string
+		yesLabel, noLabel := "Yes", "No"
+
+		switch m.quitAction {
+		case No:
+			okButton = buttonStyle.Render(yesLabel)
+			cancelButton = buttonActiveStyle.Render(noLabel)
+		case Yes:
+			okButton = buttonActiveStyle.Render(yesLabel)
+			cancelButton = buttonStyle.Render(noLabel)
+		}
+
+		question := "Do you want to quit the application?"
+		buttons := lipgloss.JoinHorizontal(lipgloss.Top, okButton, cancelButton)
+		ui := lipgloss.JoinVertical(lipgloss.Center, question, buttons)
+
+		/*
+		 * consider using overlay
+		 * https://github.com/charmbracelet/lipgloss/pull/102#issuecomment-2900110821
+		 */
+		dialogRender := dialogBoxStyle.Render(ui)
+		m.table = m.table.
+			WithMinimumHeight(m.height - (lipgloss.Height(dialogRender))).
+			WithBaseStyle(tableBaseStyle)
+		return lipgloss.Place(m.width, m.height,
+			lipgloss.Center, lipgloss.Center,
+			lipgloss.JoinVertical(lipgloss.Center, m.table.View(), dialogRender),
+		)
+	}
+
+	return lipgloss.Place(m.width, 0, lipgloss.Center, lipgloss.Center, m.table.View())
+}
+
+// Returns a pointer to the item and its index, or nil and -1 if not found.
+func (m model) FindUrlItemByID(id uuid.UUID) (item *url.UrlItem, index int) {
+	for i := range m.urls {
+		if m.urls[i].ID == id {
+			return m.urls[i], i
+		}
+	}
+	return nil, -1
+}
+
+func (m *model) UpdateTable() {
+	var columnUrlTitle string
+	if m.table.GetIsFilterActive() {
+		columnUrlTitle = fmt.Sprintf("%s (%d)/(%d)", "URL", len(m.table.GetVisibleRows()), len(m.urls))
+	} else {
+		columnUrlTitle = fmt.Sprintf("%s (%d)", "URL", len(m.urls))
+	}
+
+	columns := []table.Column{
+		table.NewColumn(columnKeyURL, columnUrlTitle, 50).WithFiltered(true),
+		table.NewColumn(columnKeyStatus, "Status", 16),
+		table.NewColumn(columnKeyDuration, "Duration", 16),
+	}
+
+	rows := []table.Row{}
+	for _, u := range m.urls {
+		rows = append(
+			rows,
+			table.NewRow(table.RowData{
+				columnKeyId:           u.ID,
+				columnKeyURL:          u.URL,
+				columnKeyStatus:       table.NewStyledCell(u.Recording.String(), stageStyles[u.Recording]),
+				columnKeyDuration:     u.DurationString(),
+				columnKeyDurationSort: u.Duration(),
+			}),
+		)
+	}
+
+	m.table = m.table.WithColumns(columns).WithRows(rows)
+}
+
+func (m model) shouldInclude(row table.Row, filterInput string) bool {
+	u := row.Data[columnKeyURL].(string)
+
+	matches := fuzzy.FindNoSort(filterInput, []string{u})
+	return len(matches) != 0
+}
+
+func NewApp() *tea.Program {
+	t := table.New([]table.Column{}).
+		Border(customBorder).
+		HeaderStyle(tableHeaderStyle).
+		Focused(true).
+		Filtered(true).
+		WithBaseStyle(tableActiveStyle).
+		SortByDesc(columnKeyDurationSort).
+		WithMissingDataIndicatorStyled(table.StyledCell{
+			Style: tableMissingStyle,
+			Data:  "N/A",
+		})
+
+	addInput := textinput.New()
+	addInput.Placeholder = "Enter URL"
+	addInput.Width = 80
+
+	m := model{
+		table:           t,
+		urls:            []*url.UrlItem{},
+		filterTextInput: textinput.New(),
+		addInput:        addInput,
+		addAction:       Save,
+		addFocus:        "input",
+	}
+	m.UpdateTable()
+
+	app := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+
+	return app
 }
