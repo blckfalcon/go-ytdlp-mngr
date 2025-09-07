@@ -448,7 +448,7 @@ func (m *model) UpdateTable() {
 		table.NewColumn(columnKeyDuration, "Duration", 16),
 	}
 
-	rows := []table.Row{}
+	rows := make([]table.Row, 0, len(m.urls))
 	for _, u := range m.urls {
 		rows = append(
 			rows,
@@ -465,10 +465,10 @@ func (m *model) UpdateTable() {
 	m.table = m.table.WithColumns(columns).WithRows(rows)
 }
 
-func (m model) shouldInclude(row table.Row, filterInput string) bool {
-	u := row.Data[columnKeyURL].(string)
+func (m model) shouldInclude(input table.FilterFuncInput) bool {
+	u := input.Row.Data[columnKeyURL].(string)
 
-	matches := fuzzy.FindNoSort(filterInput, []string{u})
+	matches := fuzzy.FindNoSort(input.Filter, []string{u})
 	return len(matches) != 0
 }
 
