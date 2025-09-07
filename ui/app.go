@@ -472,6 +472,16 @@ func (m model) shouldInclude(row table.Row, filterInput string) bool {
 	return len(matches) != 0
 }
 
+func rowStyle(input table.RowStyleFuncInput) lipgloss.Style {
+	if input.IsHighlighted {
+		return tableRowSelected
+	}
+	if input.Index%2 == 0 {
+		return tableRowEvenBg
+	}
+	return tableRowOddBg
+}
+
 func NewApp() *tea.Program {
 	t := table.New([]table.Column{}).
 		Border(customBorder).
@@ -483,7 +493,8 @@ func NewApp() *tea.Program {
 		WithMissingDataIndicatorStyled(table.StyledCell{
 			Style: tableMissingStyle,
 			Data:  "N/A",
-		})
+		}).
+		WithRowStyleFunc(rowStyle)
 
 	addInput := textinput.New()
 	addInput.Placeholder = "Enter URL"

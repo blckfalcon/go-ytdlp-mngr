@@ -66,4 +66,8 @@ var (
 		url.StageProcessing:  lipgloss.NewStyle().Foreground(lipgloss.Color("#f0f")),
 		url.StageError:       lipgloss.NewStyle().Foreground(lipgloss.Color("#f00")),
 	}
+
+	tableRowEvenBg   = lipgloss.NewStyle().Background(lipgloss.Color("#1d1a25ff"))
+	tableRowOddBg    = lipgloss.NewStyle().Background(lipgloss.Color("#171420ff"))
+	tableRowSelected = lipgloss.NewStyle().Background(lipgloss.Color("#323260ff"))
 )
