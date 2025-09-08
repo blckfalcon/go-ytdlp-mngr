@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"sync"
 	"time"
@@ -34,11 +35,6 @@ const (
 	Cancel ConfirmAction = "Cancel"
 )
 
-const (
-	tickDrawDuration  = 200 * time.Millisecond
-	tickDebugDuration = 1 * time.Second
-)
-
 type tickMsg struct{}
 
 func tick(d time.Duration) tea.Cmd {
@@ -68,6 +64,7 @@ type model struct {
 	height          int
 	vp              viewport.Model
 	filterTextInput textinput.Model
+	updateDelay     time.Duration
 }
 
 func (m model) Init() tea.Cmd {
@@ -85,16 +82,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.vp = viewport.New(m.width, m.height)
 			m.vp.Style = loggingViewStyle
 		}
-		m, cmd := m.UpdateSelectedChoice(msg)
-		return m, tea.Batch(cmd, tick(tickDrawDuration))
+		updated, cmd := m.UpdateSelectedChoice(msg)
+		consumeUnless(&msg, []tea.Msg{tickMsg{}})
+		m = updated.(model)
+		cmds = append(cmds, cmd)
 	}
 	if m.quitting {
-		m, cmd := m.UpdateConfirmQuitView(msg)
-		return m, tea.Batch(cmd, tick(tickDrawDuration))
+		updated, cmd := m.UpdateConfirmQuitView(msg)
+		consumeUnless(&msg, []tea.Msg{tickMsg{}})
+		m = updated.(model)
+		cmds = append(cmds, cmd)
 	}
 	if m.adding {
-		m, cmd := m.UpdateAddView(msg)
-		return m, tea.Batch(cmd, tick(tickDrawDuration))
+		updated, cmd := m.UpdateAddView(msg)
+		consumeUnless(&msg, []tea.Msg{tickMsg{}})
+		m = updated.(model)
+		cmds = append(cmds, cmd)
 	}
 
 	switch msg := msg.(type) {
@@ -121,13 +124,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "enter":
 				m.filterTextInput.Blur()
+			case "backspace":
+				if m.filterTextInput.Value() == "" {
+					m.filterTextInput.Reset()
+					m.filterTextInput.Blur()
+				} else {
+					m.filterTextInput, cmd = m.filterTextInput.Update(msg)
+				}
 			case "esc":
 				m.filterTextInput.Reset()
 				m.filterTextInput.Blur()
 			default:
 				m.filterTextInput, cmd = m.filterTextInput.Update(msg)
 			}
-			m.table = m.table.WithFilterInput(m.filterTextInput).WithFilterFunc(m.shouldInclude)
+			m.table = m.table.WithFilterInput(m.filterTextInput).WithFilterFunc(shouldInclude)
 			return m, cmd
 		}
 
@@ -174,7 +184,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.urls = append(m.urls[:curr], m.urls[curr+1:]...)
 			return m, nil
 		case "t":
-			return m, tick(tickDebugDuration)
+			return m, tick(m.updateDelay)
 		case "G":
 			m.table = m.table.WithHighlightedRow(len(m.table.GetVisibleRows()))
 			return m, nil
@@ -187,18 +197,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.urls = newUrls
 			return m, nil
+		case "+":
+			if m.updateDelay < 3*time.Second {
+				m.updateDelay += 100 * time.Millisecond
+			}
+		case "-":
+			if m.updateDelay > 100*time.Millisecond {
+				m.updateDelay -= 100 * time.Millisecond
+			}
 		case "/":
 			m.filterTextInput.Focus()
-			if m.filterTextInput.Value() == "" {
-				break
-			} else {
+			if m.filterTextInput.Value() != "" {
 				m.filterTextInput.Reset()
 			}
+			m.table = m.table.WithFilterInput(m.filterTextInput)
+			return m, nil
 		}
 
 	case tickMsg:
 		m.UpdateTable()
-		return m, tick(tickDrawDuration)
+		return m, tick(m.updateDelay)
 	}
 
 	m.table, cmd = m.table.Update(msg)
@@ -437,9 +455,9 @@ func (m model) FindUrlItemByID(id uuid.UUID) (item *url.UrlItem, index int) {
 func (m *model) UpdateTable() {
 	var columnUrlTitle string
 	if m.table.GetIsFilterActive() {
-		columnUrlTitle = fmt.Sprintf("%s (%d)/(%d)", "URL", len(m.table.GetVisibleRows()), len(m.urls))
+		columnUrlTitle = fmt.Sprintf("%s (%d)/(%d) Refresh: %s", "URL", len(m.table.GetVisibleRows()), len(m.urls), m.updateDelay.String())
 	} else {
-		columnUrlTitle = fmt.Sprintf("%s (%d)", "URL", len(m.urls))
+		columnUrlTitle = fmt.Sprintf("%s (%d) Refresh: %s", "URL", len(m.urls), m.updateDelay.String())
 	}
 
 	columns := []table.Column{
@@ -465,7 +483,7 @@ func (m *model) UpdateTable() {
 	m.table = m.table.WithColumns(columns).WithRows(rows)
 }
 
-func (m model) shouldInclude(input table.FilterFuncInput) bool {
+func shouldInclude(input table.FilterFuncInput) bool {
 	u := input.Row.Data[columnKeyURL].(string)
 
 	matches := fuzzy.FindNoSort(input.Filter, []string{u})
@@ -480,6 +498,15 @@ func rowStyle(input table.RowStyleFuncInput) lipgloss.Style {
 		return tableRowEvenBg
 	}
 	return tableRowOddBg
+}
+
+func consumeUnless(msg *tea.Msg, preserve []tea.Msg) {
+	for _, p := range preserve {
+		if reflect.TypeOf(*msg) == reflect.TypeOf(p) {
+			return
+		}
+	}
+	*msg = nil
 }
 
 func NewApp() *tea.Program {
@@ -507,6 +534,7 @@ func NewApp() *tea.Program {
 		addInput:        addInput,
 		addAction:       Save,
 		addFocus:        "input",
+		updateDelay:     200 * time.Millisecond,
 	}
 	m.UpdateTable()
 
