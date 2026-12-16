@@ -1,8 +1,8 @@
 package ui
 
 import (
+	"charm.land/lipgloss/v2"
 	"github.com/blckfalcon/go-ytdlp-mngr/internal/url"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/evertras/bubble-table/table"
 )
 
@@ -27,11 +27,14 @@ var (
 		InnerDivider: "│",
 	}
 
+	tableInactiveBorderColor = lipgloss.Color("#585858")
+	tableActiveBorderColor   = lipgloss.Color("#005eff")
+
 	tableBaseStyle = lipgloss.NewStyle().
-			BorderForeground(lipgloss.Color("#585858")).
+			BorderForeground(tableInactiveBorderColor).
 			Foreground(lipgloss.Color("#ffffff"))
 
-	tableActiveStyle = tableBaseStyle.BorderForeground(lipgloss.Color("#005effff"))
+	tableActiveStyle = tableBaseStyle.BorderForeground(tableActiveBorderColor)
 
 	tableHeaderStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#ffffff"))
 	tableMissingStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#ffaaaa"))
@@ -67,7 +70,7 @@ var (
 		url.StageError:       lipgloss.NewStyle().Foreground(lipgloss.Color("#f00")),
 	}
 
-	tableRowEvenBg   = lipgloss.NewStyle().Background(lipgloss.Color("#1d1a25ff"))
-	tableRowOddBg    = lipgloss.NewStyle().Background(lipgloss.Color("#171420ff"))
-	tableRowSelected = lipgloss.NewStyle().Background(lipgloss.Color("#323260ff"))
+	tableRowEvenBg   = lipgloss.NewStyle().Background(lipgloss.Color("#1d1a25"))
+	tableRowOddBg    = lipgloss.NewStyle().Background(lipgloss.Color("#171420"))
+	tableRowSelected = lipgloss.NewStyle().Background(lipgloss.Color("#323260"))
 )

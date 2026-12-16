@@ -71,7 +71,7 @@ func NewUrlItemEx(url string, executor CommandExecutor) *UrlItem {
 }
 
 func (u *UrlItem) Start() {
-	command := fmt.Sprintf("yt-dlp -f best[height<=1080] --fixup warn -4 --no-part --restrict-filenames %s", u.URL)
+	command := fmt.Sprintf("yt-dlp -f bv[height<=720] --fixup warn -4 --no-part --restrict-filenames %s", u.URL)
 	args := strings.Fields(command)
 	u.cmd = u.executor.CreateCommand(args[0], args[1:]...)
 	u.Stdout, _ = u.cmd.StdoutPipe()

@@ -9,10 +9,10 @@ import (
 
 	"github.com/blckfalcon/go-ytdlp-mngr/internal/url"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/evertras/bubble-table/table"
 	"github.com/gofrs/uuid/v5"
 	"github.com/sahilm/fuzzy"
@@ -24,6 +24,15 @@ const (
 	columnKeyStatus       = "status"
 	columnKeyDuration     = "duration"
 	columnKeyDurationSort = "durationSort"
+)
+
+type sortMode int
+
+const (
+	sortDurationDesc sortMode = iota
+	sortDurationAsc
+	sortStatusAsc
+	sortStatusDesc
 )
 
 type ConfirmAction string
@@ -50,7 +59,7 @@ var (
 
 type model struct {
 	table           table.Model
-	tableSort       bool
+	tableSort       sortMode
 	urls            []*url.UrlItem
 	choice          *url.UrlItem
 	choiceBuf       string
@@ -78,8 +87,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	)
 
 	if m.choice != nil {
-		if m.vp.Width == 0 && m.vp.Height == 0 {
-			m.vp = viewport.New(m.width, m.height)
+		if m.vp.Width() == 0 && m.vp.Height() == 0 {
+			m.vp = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(m.height))
 			m.vp.Style = loggingViewStyle
 		}
 		updated, cmd := m.UpdateSelectedChoice(msg)
@@ -109,17 +118,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			WithPageSize(m.height - 6)
 		return m, nil
 
-	case tea.MouseMsg:
+	case tea.MouseWheelMsg:
 		switch msg.Button {
-		case tea.MouseButtonWheelUp:
-			m.table, cmd = m.table.Update(tea.KeyMsg{Type: tea.KeyUp})
+		case tea.MouseWheelUp:
+			m.table, cmd = m.table.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 			return m, cmd
-		case tea.MouseButtonWheelDown:
-			m.table, cmd = m.table.Update(tea.KeyMsg{Type: tea.KeyDown})
+		case tea.MouseWheelDown:
+			m.table, cmd = m.table.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 			return m, cmd
 		}
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if m.filterTextInput.Focused() {
 			switch msg.String() {
 			case "enter":
@@ -165,12 +174,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addAction = Save
 			return m, nil
 		case "f":
-			m.tableSort = !m.tableSort
-			if m.tableSort {
-				m.table = m.table.SortByAsc(columnKeyStatus).ThenSortByDesc(columnKeyDurationSort)
-			} else {
-				m.table = m.table.SortByDesc(columnKeyDurationSort).ThenSortByAsc(columnKeyStatus)
-			}
+			m.tableSort = (m.tableSort + 1) % 4
+			m.applyTableSort()
 			return m, nil
 		case "d":
 			if m.table.TotalRows() == 0 {
@@ -240,8 +245,8 @@ func (m model) UpdateConfirmQuitView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		switch msg.Type {
+	case tea.KeyPressMsg:
+		switch msg.Code {
 		case tea.KeyRight:
 			m.quitAction = No
 		case tea.KeyLeft:
@@ -271,7 +276,7 @@ func (m model) UpdateAddView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	)
 
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "tab":
 			if m.addFocus == "input" {
@@ -314,6 +319,10 @@ func (m model) UpdateAddView(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
+	if m.addFocus == "input" {
+		m.addInput, cmd = m.addInput.Update(msg)
+		return m, cmd
+	}
 	return m, nil
 }
 
@@ -352,12 +361,12 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 			WithMinimumHeight(m.height).
 			WithPageSize(m.height - 6)
 
-		m.vp = viewport.New(m.width, m.height)
+		m.vp = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(m.height))
 		m.vp.Style = loggingViewStyle
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch keypress := msg.String(); keypress {
 		case "q", "ctrl+c":
-			m.vp = viewport.New(0, 0)
+			m.vp = viewport.New()
 			m.choice.Logging = false
 			m.choice = nil
 			m.choiceBuf = ""
@@ -374,11 +383,18 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-func (m model) View() string {
+func renderView(content string) tea.View {
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
+func (m model) View() tea.View {
 	if m.choice != nil {
-		return lipgloss.Place(m.width, 0,
+		return renderView(lipgloss.Place(m.width, 0,
 			lipgloss.Center, lipgloss.Center,
-			m.vp.View())
+			m.vp.View()))
 	}
 
 	if m.adding {
@@ -401,11 +417,12 @@ func (m model) View() string {
 		dialogRender := dialogBoxStyle.Render(ui)
 		m.table = m.table.
 			WithMinimumHeight(m.height - (lipgloss.Height(dialogRender))).
-			WithBaseStyle(tableBaseStyle)
-		return lipgloss.Place(m.width, m.height,
+			WithBaseStyle(tableBaseStyle).
+			WithBorderForeground(tableInactiveBorderColor)
+		return renderView(lipgloss.Place(m.width, m.height,
 			lipgloss.Center, lipgloss.Center,
 			lipgloss.JoinVertical(lipgloss.Center, m.table.View(), dialogRender),
-		)
+		))
 	}
 
 	if m.quitting {
@@ -432,14 +449,15 @@ func (m model) View() string {
 		dialogRender := dialogBoxStyle.Render(ui)
 		m.table = m.table.
 			WithMinimumHeight(m.height - (lipgloss.Height(dialogRender))).
-			WithBaseStyle(tableBaseStyle)
-		return lipgloss.Place(m.width, m.height,
+			WithBaseStyle(tableBaseStyle).
+			WithBorderForeground(tableInactiveBorderColor)
+		return renderView(lipgloss.Place(m.width, m.height,
 			lipgloss.Center, lipgloss.Center,
 			lipgloss.JoinVertical(lipgloss.Center, m.table.View(), dialogRender),
-		)
+		))
 	}
 
-	return lipgloss.Place(m.width, 0, lipgloss.Center, lipgloss.Center, m.table.View())
+	return renderView(lipgloss.Place(m.width, 0, lipgloss.Center, lipgloss.Center, m.table.View()))
 }
 
 // Returns a pointer to the item and its index, or nil and -1 if not found.
@@ -452,6 +470,19 @@ func (m model) FindUrlItemByID(id uuid.UUID) (item *url.UrlItem, index int) {
 	return nil, -1
 }
 
+func (m *model) applyTableSort() {
+	switch m.tableSort {
+	case sortDurationDesc:
+		m.table = m.table.SortByDesc(columnKeyDurationSort)
+	case sortDurationAsc:
+		m.table = m.table.SortByAsc(columnKeyDurationSort)
+	case sortStatusAsc:
+		m.table = m.table.SortByAsc(columnKeyStatus).ThenSortByDesc(columnKeyDurationSort)
+	case sortStatusDesc:
+		m.table = m.table.SortByDesc(columnKeyStatus).ThenSortByAsc(columnKeyDurationSort)
+	}
+}
+
 func (m *model) UpdateTable() {
 	var columnUrlTitle string
 	if m.table.GetIsFilterActive() {
@@ -460,10 +491,22 @@ func (m *model) UpdateTable() {
 		columnUrlTitle = fmt.Sprintf("%s (%d) Refresh: %s", "URL", len(m.urls), m.updateDelay.String())
 	}
 
+	statusTitle, durationTitle := "Status", "Duration"
+	switch m.tableSort {
+	case sortDurationDesc:
+		durationTitle = "Duration ↓"
+	case sortDurationAsc:
+		durationTitle = "Duration ↑"
+	case sortStatusAsc:
+		statusTitle = "Status ↑"
+	case sortStatusDesc:
+		statusTitle = "Status ↓"
+	}
+
 	columns := []table.Column{
 		table.NewColumn(columnKeyURL, columnUrlTitle, 50).WithFiltered(true),
-		table.NewColumn(columnKeyStatus, "Status", 16),
-		table.NewColumn(columnKeyDuration, "Duration", 16),
+		table.NewColumn(columnKeyStatus, statusTitle, 16),
+		table.NewColumn(columnKeyDuration, durationTitle, 16),
 	}
 
 	rows := make([]table.Row, 0, len(m.urls))
@@ -516,7 +559,7 @@ func NewApp() *tea.Program {
 		Focused(true).
 		Filtered(true).
 		WithBaseStyle(tableActiveStyle).
-		SortByDesc(columnKeyDurationSort).
+		WithBorderForeground(tableActiveBorderColor).
 		WithMissingDataIndicatorStyled(table.StyledCell{
 			Style: tableMissingStyle,
 			Data:  "N/A",
@@ -525,7 +568,7 @@ func NewApp() *tea.Program {
 
 	addInput := textinput.New()
 	addInput.Placeholder = "Enter URL"
-	addInput.Width = 80
+	addInput.SetWidth(80)
 
 	m := model{
 		table:           t,
@@ -536,9 +579,10 @@ func NewApp() *tea.Program {
 		addFocus:        "input",
 		updateDelay:     200 * time.Millisecond,
 	}
+	m.applyTableSort()
 	m.UpdateTable()
 
-	app := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	app := tea.NewProgram(m)
 
 	return app
 }
