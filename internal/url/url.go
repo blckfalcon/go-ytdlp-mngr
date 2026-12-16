@@ -53,6 +53,8 @@ type UrlItem struct {
 	StartedAt time.Time
 	StoppedAt time.Time
 	executor  CommandExecutor
+	mu        sync.Mutex
+	done      chan struct{}
 }
 
 func NewUrlItem(url string) *UrlItem {
@@ -75,16 +77,22 @@ func (u *UrlItem) Start() {
 	command := fmt.Sprintf("yt-dlp -f bv[height<=720] --fixup warn -4 --no-part --restrict-filenames %s", u.URL)
 	args := strings.Fields(command)
 	u.cmd = u.executor.CreateCommand(args[0], args[1:]...)
+	u.done = make(chan struct{})
+
+	fail := func(err error) {
+		u.setErr(err)
+		close(u.done)
+	}
 
 	var err error
 	u.Stdout, err = u.cmd.StdoutPipe()
 	if err != nil {
-		u.Err = err
+		fail(err)
 		return
 	}
 	u.Stderr, err = u.cmd.StderrPipe()
 	if err != nil {
-		u.Err = err
+		fail(err)
 		return
 	}
 
@@ -93,21 +101,23 @@ func (u *UrlItem) Start() {
 
 	err = u.cmd.Start()
 	if err != nil {
-		u.Err = err
+		fail(err)
 		return
 	}
 
+	u.mu.Lock()
 	u.StartedAt = time.Now()
+	u.StoppedAt = time.Time{}
 	u.Recording = StageDownloading
+	u.Err = nil
 	u.Logging = false
+	u.mu.Unlock()
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	scanErrCh := make(chan error, 2)
 
 	go func() {
-		waitErr := u.cmd.Wait()
-
-		u.Recording = StageProcessing
 		wg.Wait()
 		close(scanErrCh)
 
@@ -116,25 +126,33 @@ func (u *UrlItem) Start() {
 			scanErrs = append(scanErrs, err)
 		}
 
-		u.Err = errors.Join(append([]error{waitErr}, scanErrs...)...)
-		u.StoppedAt = time.Now()
+		waitErr := u.cmd.Wait()
+		u.setStage(StageProcessing)
 
+		combinedErr := errors.Join(append([]error{waitErr}, scanErrs...)...)
+		exited := u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited()
+
+		u.mu.Lock()
+		u.Err = combinedErr
+		u.StoppedAt = time.Now()
 		switch {
-		case u.Err != nil:
+		case combinedErr != nil:
 			u.Recording = StageError
-		case u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited():
+		case exited:
 			u.Recording = StageCompleted
 		}
+		u.mu.Unlock()
 
 		close(u.StdoutBuf)
 		close(u.StderrBuf)
+		close(u.done)
 	}()
 
 	sendReadToBuffer := func(bufCh chan<- []byte, reader io.Reader) {
 		defer wg.Done()
 		scanner := bufio.NewScanner(reader)
-		for u.Recording == StageDownloading && scanner.Scan() {
-			if u.Logging {
+		for scanner.Scan() {
+			if u.logging() {
 				bufCh <- []byte(scanner.Text() + "\n")
 			}
 		}
@@ -147,54 +165,87 @@ func (u *UrlItem) Start() {
 }
 
 func (u *UrlItem) Stop() {
-	if u.cmd.GetProcess() == nil {
+	if u.cmd == nil {
 		return
 	}
-
-	if u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited() {
-		u.Recording = StageCompleted
+	proc := u.cmd.GetProcess()
+	if proc == nil {
 		return
 	}
-
-	err := u.cmd.GetProcess().Signal(syscall.SIGINT)
-	if err != nil {
-		u.Err = err
-		return
-	}
-
-	done := make(chan struct{})
-	go func() {
-		u.cmd.Wait()
-		close(done)
-	}()
 
 	select {
-	case <-done:
-		u.StoppedAt = time.Now()
-		if u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited() {
-			u.Recording = StageCompleted
-		} else {
-			u.Recording = StageError
-		}
-	case <-time.After(30 * time.Second):
-		if err := u.cmd.GetProcess().Signal(syscall.SIGKILL); err != nil {
-			u.Err = err
-		}
-		<-done
-		u.StoppedAt = time.Now()
-		u.Recording = StageError
+	case <-u.done:
+		return
+	default:
 	}
+
+	if err := proc.Signal(syscall.SIGINT); err != nil {
+		u.setErr(err)
+		return
+	}
+
+	select {
+	case <-u.done:
+		return
+	case <-time.After(30 * time.Second):
+	}
+
+	if err := proc.Signal(syscall.SIGKILL); err != nil {
+		u.setErr(err)
+		return
+	}
+	<-u.done
 }
 
-func (u UrlItem) DurationString() string {
+func (u *UrlItem) setErr(err error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.Err = err
+}
+
+func (u *UrlItem) setStage(stage DownloadStage) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.Recording = stage
+}
+
+func (u *UrlItem) Stage() DownloadStage {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.Recording
+}
+
+func (u *UrlItem) Error() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.Err
+}
+
+func (u *UrlItem) SetLogging(enabled bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.Logging = enabled
+}
+
+func (u *UrlItem) logging() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.Logging
+}
+
+func (u *UrlItem) DurationString() string {
 	return fmt.Sprintf("%v", u.Duration())
 }
 
-func (u UrlItem) Duration() time.Duration {
-	if u.StoppedAt.IsZero() {
-		return time.Since(u.StartedAt).Round(time.Second)
+func (u *UrlItem) Duration() time.Duration {
+	u.mu.Lock()
+	started := u.StartedAt
+	stopped := u.StoppedAt
+	u.mu.Unlock()
+	if stopped.IsZero() {
+		return time.Since(started).Round(time.Second)
 	}
-	return u.StoppedAt.Sub(u.StartedAt).Round(time.Second)
+	return stopped.Sub(started).Round(time.Second)
 }
 
 type UrlItems []*UrlItem
@@ -212,5 +263,5 @@ type ByComplete []*UrlItem
 func (a ByComplete) Len() int      { return len(a) }
 func (a ByComplete) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
 func (a ByComplete) Less(i, j int) bool {
-	return a[i].Recording > a[j].Recording
+	return a[i].Stage() > a[j].Stage()
 }

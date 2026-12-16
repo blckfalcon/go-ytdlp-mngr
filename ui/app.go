@@ -164,9 +164,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.choice = u
-			m.choice.Logging = true
+			m.choice.SetLogging(true)
 			m.choiceBuf = ""
-			if u.Err != nil {
+			if u.Error() != nil {
 				m.choiceBuf = choiceStatus(u) + "\n"
 			}
 			return m, nil
@@ -199,7 +199,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "C":
 			newUrls := make([]*url.UrlItem, 0, len(m.urls))
 			for _, item := range m.urls {
-				if item.Recording != url.StageCompleted {
+				if item.Stage() != url.StageCompleted {
 					newUrls = append(newUrls, item)
 				}
 			}
@@ -370,7 +370,7 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch keypress := msg.String(); keypress {
 		case "q", "ctrl+c":
 			m.vp = viewport.New()
-			m.choice.Logging = false
+			m.choice.SetLogging(false)
 			m.choice = nil
 			m.choiceBuf = ""
 			return m, nil
@@ -387,10 +387,10 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func choiceStatus(u *url.UrlItem) string {
-	if u.Err != nil {
-		return fmt.Sprintf("yt-dlp error: %v", u.Err)
+	if err := u.Error(); err != nil {
+		return fmt.Sprintf("yt-dlp error: %v", err)
 	}
-	if u.Recording == url.StageError {
+	if u.Stage() == url.StageError {
 		return "yt-dlp error"
 	}
 	return "yt-dlp is done"
@@ -524,12 +524,13 @@ func (m *model) UpdateTable() {
 
 	rows := make([]table.Row, 0, len(m.urls))
 	for _, u := range m.urls {
+		stage := u.Stage()
 		rows = append(
 			rows,
 			table.NewRow(table.RowData{
 				columnKeyId:           u.ID,
 				columnKeyURL:          u.URL,
-				columnKeyStatus:       table.NewStyledCell(u.Recording.String(), stageStyles[u.Recording]),
+				columnKeyStatus:       table.NewStyledCell(stage.String(), stageStyles[stage]),
 				columnKeyDuration:     u.DurationString(),
 				columnKeyDurationSort: u.Duration(),
 			}),

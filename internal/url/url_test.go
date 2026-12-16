@@ -25,8 +25,8 @@ func TestUrlItem_Start_Basic(t *testing.T) {
 			t.Error("URL not found in command arguments")
 		}
 
-		if urlItem.Recording != StageDownloading {
-			t.Errorf("Expected stage StageDownloading, got %v", urlItem.Recording)
+		if urlItem.Stage() != StageDownloading {
+			t.Errorf("Expected stage StageDownloading, got %v", urlItem.Stage())
 		}
 
 		if urlItem.StartedAt.IsZero() {
@@ -74,11 +74,13 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
 		urlItem.Start()
 
-		if urlItem.Recording != StageNotStarted {
-			t.Errorf("Expected stage StageNotStarted on start failure, got %v", urlItem.Recording)
+		waitDone(t, urlItem)
+
+		if urlItem.Stage() != StageNotStarted {
+			t.Errorf("Expected stage StageNotStarted on start failure, got %v", urlItem.Stage())
 		}
-		if !errors.Is(urlItem.Err, failingCmd.StartErr) {
-			t.Errorf("Expected Err to be StartErr, got %v", urlItem.Err)
+		if !errors.Is(urlItem.Error(), failingCmd.StartErr) {
+			t.Errorf("Expected Err to be StartErr, got %v", urlItem.Error())
 		}
 	})
 
@@ -102,14 +104,13 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 
 		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
 		urlItem.Start()
+		waitDone(t, urlItem)
 
-		time.Sleep(100 * time.Millisecond)
-
-		if urlItem.Recording != StageError {
-			t.Errorf("Expected stage StageError on wait failure, got %v", urlItem.Recording)
+		if urlItem.Stage() != StageError {
+			t.Errorf("Expected stage StageError on wait failure, got %v", urlItem.Stage())
 		}
-		if !errors.Is(urlItem.Err, failingCmd.WaitErr) {
-			t.Errorf("Expected Err to be WaitErr, got %v", urlItem.Err)
+		if !errors.Is(urlItem.Error(), failingCmd.WaitErr) {
+			t.Errorf("Expected Err to be WaitErr, got %v", urlItem.Error())
 		}
 	})
 
@@ -133,11 +134,10 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 
 		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
 		urlItem.Start()
+		waitDone(t, urlItem)
 
-		time.Sleep(100 * time.Millisecond)
-
-		if urlItem.Recording != StageCompleted {
-			t.Errorf("Expected stage StageCompleted on success, got %v", urlItem.Recording)
+		if urlItem.Stage() != StageCompleted {
+			t.Errorf("Expected stage StageCompleted on success, got %v", urlItem.Stage())
 		}
 
 		if urlItem.StoppedAt.IsZero() {
@@ -154,16 +154,24 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 
 		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
 		urlItem.Start()
+		waitDone(t, urlItem)
 
-		time.Sleep(100 * time.Millisecond)
-
-		if urlItem.Recording != StageError {
-			t.Errorf("Expected stage StageError on scanner failure, got %v", urlItem.Recording)
+		if urlItem.Stage() != StageError {
+			t.Errorf("Expected stage StageError on scanner failure, got %v", urlItem.Stage())
 		}
-		if urlItem.Err == nil {
+		if urlItem.Error() == nil {
 			t.Fatal("Expected Err to be set on scanner failure")
 		}
 	})
+}
+
+func waitDone(t *testing.T, u *UrlItem) {
+	t.Helper()
+	select {
+	case <-u.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for url item to finish")
+	}
 }
 
 type failingReadCloser struct{}
@@ -186,16 +194,15 @@ func TestUrlItem_StateTransition(t *testing.T) {
 		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
 
 		stages := []DownloadStage{}
-		stages = append(stages, urlItem.Recording)
+		stages = append(stages, urlItem.Stage())
 
 		urlItem.Start()
-		stages = append(stages, urlItem.Recording)
+		stages = append(stages, urlItem.Stage())
 
-		// wait for the command to complete
-		time.Sleep(500 * time.Millisecond)
+		waitDone(t, urlItem)
 
 		urlItem.Stop()
-		stages = append(stages, urlItem.Recording)
+		stages = append(stages, urlItem.Stage())
 
 		expectedStages := []DownloadStage{
 			StageNotStarted,
