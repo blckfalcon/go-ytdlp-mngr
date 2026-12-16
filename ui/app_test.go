@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,26 @@ func TestAddViewAcceptsPaste(t *testing.T) {
 	got := updated.(model).addInput.Value()
 	if got != "https://example.com/video" {
 		t.Fatalf("pasted value = %q, want %q", got, "https://example.com/video")
+	}
+}
+
+func TestSelectedChoiceShowsErrorWhenStreamsClose(t *testing.T) {
+	u := &url.UrlItem{
+		URL:       "https://example.com/video",
+		Recording: url.StageError,
+		Err:       errors.New("boom"),
+		StdoutBuf: make(chan []byte),
+		StderrBuf: make(chan []byte),
+	}
+	close(u.StdoutBuf)
+	close(u.StderrBuf)
+
+	m := model{choice: u}
+	updated, _ := m.UpdateSelectedChoice(struct{}{})
+	m = updated.(model)
+
+	if !strings.Contains(m.choiceBuf, "boom") {
+		t.Fatalf("choice buffer = %q, want error message", m.choiceBuf)
 	}
 }
 

@@ -2,6 +2,7 @@ package url
 
 import (
 	"errors"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -76,6 +77,9 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 		if urlItem.Recording != StageNotStarted {
 			t.Errorf("Expected stage StageNotStarted on start failure, got %v", urlItem.Recording)
 		}
+		if !errors.Is(urlItem.Err, failingCmd.StartErr) {
+			t.Errorf("Expected Err to be StartErr, got %v", urlItem.Err)
+		}
 	})
 
 	t.Run("wait_error", func(t *testing.T) {
@@ -103,6 +107,9 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 
 		if urlItem.Recording != StageError {
 			t.Errorf("Expected stage StageError on wait failure, got %v", urlItem.Recording)
+		}
+		if !errors.Is(urlItem.Err, failingCmd.WaitErr) {
+			t.Errorf("Expected Err to be WaitErr, got %v", urlItem.Err)
 		}
 	})
 
@@ -137,6 +144,39 @@ func TestUrlItem_Start_PreConfiguredMocks(t *testing.T) {
 			t.Error("StoppedAt should be set after completion")
 		}
 	})
+
+	t.Run("scanner_error", func(t *testing.T) {
+		mockExecutor := NewMockCommandExecutor()
+		cmd := &MockCommand{waitDuration: 10 * time.Millisecond}
+		mockExecutor.CreateCommandFunc = func(name string, args ...string) Command {
+			return &failingStdoutCommand{MockCommand: cmd}
+		}
+
+		urlItem := NewUrlItemEx("https://example.com/video", mockExecutor)
+		urlItem.Start()
+
+		time.Sleep(100 * time.Millisecond)
+
+		if urlItem.Recording != StageError {
+			t.Errorf("Expected stage StageError on scanner failure, got %v", urlItem.Recording)
+		}
+		if urlItem.Err == nil {
+			t.Fatal("Expected Err to be set on scanner failure")
+		}
+	})
+}
+
+type failingReadCloser struct{}
+
+func (failingReadCloser) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+func (failingReadCloser) Close() error             { return nil }
+
+type failingStdoutCommand struct {
+	*MockCommand
+}
+
+func (c *failingStdoutCommand) StdoutPipe() (io.ReadCloser, error) {
+	return failingReadCloser{}, nil
 }
 
 func TestUrlItem_StateTransition(t *testing.T) {

@@ -166,6 +166,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.choice = u
 			m.choice.Logging = true
 			m.choiceBuf = ""
+			if u.Err != nil {
+				m.choiceBuf = choiceStatus(u) + "\n"
+			}
 			return m, nil
 		case "a":
 			m.adding = true
@@ -335,7 +338,7 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 	select {
 	case data, ok := <-m.choice.StdoutBuf:
 		if !ok {
-			m.choiceBuf = "yt-dlp is done"
+			m.choiceBuf = choiceStatus(m.choice)
 		} else {
 			cleaned := ansiRe.ReplaceAllString(string(data), "")
 			cleaned = controlRe.ReplaceAllString(cleaned, "")
@@ -343,7 +346,7 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case data, ok := <-m.choice.StderrBuf:
 		if !ok {
-			m.choiceBuf = "yt-dlp is done"
+			m.choiceBuf = choiceStatus(m.choice)
 		} else {
 			cleaned := ansiRe.ReplaceAllString(string(data), "")
 			cleaned = controlRe.ReplaceAllString(cleaned, "")
@@ -381,6 +384,16 @@ func (m model) UpdateSelectedChoice(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 
 	return m, tea.Batch(cmds...)
+}
+
+func choiceStatus(u *url.UrlItem) string {
+	if u.Err != nil {
+		return fmt.Sprintf("yt-dlp error: %v", u.Err)
+	}
+	if u.Recording == url.StageError {
+		return "yt-dlp error"
+	}
+	return "yt-dlp is done"
 }
 
 func renderView(content string) tea.View {

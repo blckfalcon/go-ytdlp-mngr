@@ -2,9 +2,9 @@ package url
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
-	"log"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,6 +48,7 @@ type UrlItem struct {
 	Stderr    io.ReadCloser
 	StderrBuf chan []byte
 	Recording DownloadStage
+	Err       error
 	Logging   bool
 	StartedAt time.Time
 	StoppedAt time.Time
@@ -74,14 +75,25 @@ func (u *UrlItem) Start() {
 	command := fmt.Sprintf("yt-dlp -f bv[height<=720] --fixup warn -4 --no-part --restrict-filenames %s", u.URL)
 	args := strings.Fields(command)
 	u.cmd = u.executor.CreateCommand(args[0], args[1:]...)
-	u.Stdout, _ = u.cmd.StdoutPipe()
-	u.Stderr, _ = u.cmd.StderrPipe()
+
+	var err error
+	u.Stdout, err = u.cmd.StdoutPipe()
+	if err != nil {
+		u.Err = err
+		return
+	}
+	u.Stderr, err = u.cmd.StderrPipe()
+	if err != nil {
+		u.Err = err
+		return
+	}
 
 	u.StdoutBuf = make(chan []byte, 1)
 	u.StderrBuf = make(chan []byte, 1)
 
-	err := u.cmd.Start()
+	err = u.cmd.Start()
 	if err != nil {
+		u.Err = err
 		return
 	}
 
@@ -90,23 +102,32 @@ func (u *UrlItem) Start() {
 	u.Logging = false
 	var wg sync.WaitGroup
 	wg.Add(2)
+	scanErrCh := make(chan error, 2)
 
 	go func() {
-		err := u.cmd.Wait()
+		waitErr := u.cmd.Wait()
 
 		u.Recording = StageProcessing
 		wg.Wait()
-		close(u.StdoutBuf)
-		close(u.StderrBuf)
+		close(scanErrCh)
 
+		var scanErrs []error
+		for err := range scanErrCh {
+			scanErrs = append(scanErrs, err)
+		}
+
+		u.Err = errors.Join(append([]error{waitErr}, scanErrs...)...)
 		u.StoppedAt = time.Now()
 
 		switch {
-		case err != nil:
+		case u.Err != nil:
 			u.Recording = StageError
 		case u.cmd.GetProcessState() != nil && u.cmd.GetProcessState().Exited():
 			u.Recording = StageCompleted
 		}
+
+		close(u.StdoutBuf)
+		close(u.StderrBuf)
 	}()
 
 	sendReadToBuffer := func(bufCh chan<- []byte, reader io.Reader) {
@@ -116,6 +137,9 @@ func (u *UrlItem) Start() {
 			if u.Logging {
 				bufCh <- []byte(scanner.Text() + "\n")
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			scanErrCh <- err
 		}
 	}
 	go sendReadToBuffer(u.StdoutBuf, u.Stdout)
@@ -134,7 +158,7 @@ func (u *UrlItem) Stop() {
 
 	err := u.cmd.GetProcess().Signal(syscall.SIGINT)
 	if err != nil {
-		log.Println(err)
+		u.Err = err
 		return
 	}
 
@@ -153,7 +177,9 @@ func (u *UrlItem) Stop() {
 			u.Recording = StageError
 		}
 	case <-time.After(30 * time.Second):
-		u.cmd.GetProcess().Signal(syscall.SIGKILL)
+		if err := u.cmd.GetProcess().Signal(syscall.SIGKILL); err != nil {
+			u.Err = err
+		}
 		<-done
 		u.StoppedAt = time.Now()
 		u.Recording = StageError
